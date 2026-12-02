@@ -25,15 +25,22 @@ _embedder = None
 
 
 # ---------- 1. Load ----------
+def load_pdf(pdf: Path):
+    """Read ONE PDF, page by page."""
+    pages = []
+    reader = PdfReader(str(pdf))
+    for i, page in enumerate(reader.pages, start=1):
+        text = re.sub(r"\s+", " ", page.extract_text() or "").strip()
+        if text:
+            pages.append({"source": pdf.name, "page": i, "text": text})
+    return pages
+
+
 def load_pdfs(folder: Path = DATA_DIR):
-    """Read every PDF in the data folder, page by page."""
+    """Read every PDF in the data folder."""
     pages = []
     for pdf in sorted(folder.glob("*.pdf")):
-        reader = PdfReader(str(pdf))
-        for i, page in enumerate(reader.pages, start=1):
-            text = re.sub(r"\s+", " ", page.extract_text() or "").strip()
-            if text:
-                pages.append({"source": pdf.name, "page": i, "text": text})
+        pages.extend(load_pdf(pdf))
     return pages
 
 
@@ -84,10 +91,7 @@ def build_index():
     vecs = embed([c["text"] for c in chunks])
     index = faiss.IndexFlatIP(vecs.shape[1])  # inner product = cosine (vectors are normalised)
     index.add(vecs)
-    INDEX_DIR.mkdir(exist_ok=True)
-    faiss.write_index(index, str(INDEX_DIR / "faiss.index"))
-    (INDEX_DIR / "chunks.json").write_text(
-        json.dumps(chunks, ensure_ascii=False, indent=1), encoding="utf-8")
+    save_index(index, chunks)
     return len(pages), len(chunks)
 
 
@@ -99,6 +103,53 @@ def load_index():
     index = faiss.read_index(str(INDEX_DIR / "faiss.index"))
     chunks = json.loads((INDEX_DIR / "chunks.json").read_text(encoding="utf-8"))
     return index, chunks
+
+
+def save_index(index, chunks):
+    INDEX_DIR.mkdir(exist_ok=True)
+    faiss.write_index(index, str(INDEX_DIR / "faiss.index"))
+    (INDEX_DIR / "chunks.json").write_text(
+        json.dumps(chunks, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+# ---------- 4b. Incremental indexing (add / remove ONE PDF) ----------
+def _remove_source(index, chunks, name):
+    """Remove all vectors + chunks that belong to one PDF."""
+    ids = np.array([i for i, c in enumerate(chunks) if c["source"] == name], dtype="int64")
+    if len(ids):
+        index.remove_ids(ids)  # flat index keeps the order of the remaining vectors
+    chunks = [c for c in chunks if c["source"] != name]
+    return index, chunks
+
+
+def add_pdf(pdf: Path):
+    """Index ONLY this PDF and append it to the existing index."""
+    index, chunks = load_index() if index_exists() else (None, [])
+
+    # same file uploaded again -> replace the old version
+    if index is not None and any(c["source"] == pdf.name for c in chunks):
+        index, chunks = _remove_source(index, chunks, pdf.name)
+
+    new_chunks = chunk_pages(load_pdf(pdf))
+    if not new_chunks:
+        return 0
+    vecs = embed([c["text"] for c in new_chunks])  # embed only the new chunks
+
+    if index is None:
+        index = faiss.IndexFlatIP(vecs.shape[1])
+    index.add(vecs)
+    chunks.extend(new_chunks)
+    save_index(index, chunks)
+    return len(new_chunks)
+
+
+def remove_pdf(name: str):
+    """Remove one PDF from the index without re-embedding anything."""
+    if not index_exists():
+        return
+    index, chunks = load_index()
+    index, chunks = _remove_source(index, chunks, name)
+    save_index(index, chunks)
 
 
 # ---------- 5. Retrieve ----------

@@ -59,18 +59,23 @@ with st.sidebar:
     uploads = st.file_uploader("Add PDF files", type="pdf", accept_multiple_files=True)
     if uploads and st.button("Add to knowledge base"):
         for f in uploads:
-            (rag.DATA_DIR / f.name).write_bytes(f.getbuffer())
-        rebuild()
+            path = rag.DATA_DIR / f.name
+            path.write_bytes(f.getbuffer())
+            with st.spinner(f"Indexing {f.name}..."):
+                n = rag.add_pdf(path)  # only this PDF is embedded
+            st.success(f"{f.name}: {n} chunks added")
+        get_index.clear()
 
     for pdf in sorted(rag.DATA_DIR.glob("*.pdf")):
         col1, col2 = st.columns([5, 1])
         col1.write(f"• {pdf.name}")
         if col2.button("🗑️", key=f"del_{pdf.name}", help="Remove this document"):
             pdf.unlink()
-            rebuild()
+            rag.remove_pdf(pdf.name)  # no re-embedding
+            get_index.clear()
             st.rerun()
 
-    if st.button("Rebuild index"):
+    if st.button("Rebuild index", help="Full rebuild: only needed after changing chunk size or embedding model"):
         rebuild()
 
 # ---------------- Main ----------------
